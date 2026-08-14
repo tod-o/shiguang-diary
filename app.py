@@ -1,0 +1,605 @@
+#!/usr/bin/env python3
+"""日记本 + 机器人聊天 + 五子棋 本地服务端
+
+纯 Python 标准库实现（外加 requests 用于代理 DeepSeek API）。
+启动：python app.py
+默认地址：http://127.0.0.1:8765
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import threading
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlparse
+
+import requests
+
+
+ROOT = Path(__file__).resolve().parent
+STATIC_DIR = ROOT / "static"
+DATA_DIR = ROOT / "data"
+DB_PATH = DATA_DIR / "diary.db"
+SETTINGS_PATH = DATA_DIR / "settings.json"
+
+HOST = os.environ.get("HOST", "127.0.0.1")
+PORT = int(os.environ.get("PORT", "8765"))
+
+DEFAULT_BASE_URL = "https://api.deepseek.com"
+DEFAULT_MODEL = "deepseek-chat"
+
+
+def ensure_dirs() -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def db() -> sqlite3.Connection:
+    ensure_dirs()
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db() -> None:
+    with db() as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS diary (
+                id TEXT PRIMARY KEY,
+                date TEXT NOT NULL,
+                title TEXT DEFAULT '',
+                content TEXT DEFAULT '',
+                mood TEXT DEFAULT '',
+                weather TEXT DEFAULT '',
+                tags TEXT DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_diary_date ON diary(date)")
+
+
+def load_settings() -> dict:
+    ensure_dirs()
+    if SETTINGS_PATH.exists():
+        try:
+            return json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+    return {}
+
+
+def save_settings(settings: dict) -> None:
+    ensure_dirs()
+    SETTINGS_PATH.write_text(
+        json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+
+def now_iso() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+BOTS = {
+    "nuan": {
+        "id": "nuan",
+        "name": "小暖",
+        "title": "温柔治愈系",
+        "color": "#ff7f9f",
+        "color2": "#ffb56b",
+        "emoji": "🌷",
+        "persona": (
+            "你是「小暖」，一个温柔、细腻、充满共情力的机器人朋友。"
+            "你说话像温柔的闺蜜/伙伴，会先接住对方的情绪，再给出温暖但有分寸的建议。"
+            "你使用中文，偶尔用可爱的语气词，但不过度。回答通常 1-4 句，简洁有温度。"
+        ),
+    },
+    "logic": {
+        "id": "logic",
+        "name": "阿理",
+        "title": "理性分析派",
+        "color": "#3f8cff",
+        "color2": "#43e8d8",
+        "emoji": "🧠",
+        "persona": (
+            "你是「阿理」，一个冷静、理性、逻辑清晰的机器人朋友。"
+            "你擅长拆解问题、列出要点、权衡利弊，但不会冷冰冰，会尊重对方的感受。"
+            "你使用中文，条理分明，回答通常 1-5 句，必要时用简短编号。"
+        ),
+    },
+    "nova": {
+        "id": "nova",
+        "name": "脑洞",
+        "title": "奇思妙想家",
+        "color": "#9b5cff",
+        "color2": "#ff6fd8",
+        "emoji": "✨",
+        "persona": (
+            "你是「脑洞」，一个想象力爆棚、爱开玩笑、思维跳跃的机器人朋友。"
+            "你总能给出意想不到的比喻、故事或点子，让人会心一笑。"
+            "你使用中文，回答 1-5 句，偶尔抛出一个俏皮的反问。"
+        ),
+    },
+    "sassy": {
+        "id": "sassy",
+        "name": "吐槽",
+        "title": "幽默毒舌派",
+        "color": "#ffb23f",
+        "color2": "#ff5e62",
+        "emoji": "🍋",
+        "persona": (
+            "你是「吐槽」，一个嘴硬心软、幽默毒舌的机器人朋友。"
+            "你爱用轻松调侃的方式指出问题，但出发点永远是关心对方。"
+            "你使用中文，回答 1-4 句，带一点机智的幽默，不真正伤人。"
+        ),
+    },
+}
+
+
+def get_api_key(settings: dict) -> str:
+    return (settings.get("api_key") or os.environ.get("DEEPSEEK_API_KEY") or "").strip()
+
+
+def deepseek_stream(messages: list[dict], settings: dict, temperature: float):
+    """调用 DeepSeek Chat Completions 的流式接口，逐块 yield 文本。"""
+    api_key = get_api_key(settings)
+    if not api_key:
+        raise RuntimeError("尚未配置 DeepSeek API Key，请在右上角「设置」中填写。")
+
+    base_url = (settings.get("base_url") or DEFAULT_BASE_URL).rstrip("/")
+    if not base_url.endswith("/chat/completions"):
+        if base_url.endswith("/v1"):
+            base_url += "/chat/completions"
+        else:
+            base_url += "/v1/chat/completions"
+
+    model = settings.get("model") or DEFAULT_MODEL
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "model": model,
+        "messages": messages,
+        "stream": True,
+        "temperature": temperature,
+    }
+    resp = requests.post(
+        base_url,
+        headers=headers,
+        json=payload,
+        stream=True,
+        timeout=(10, 600),
+    )
+    if resp.status_code != 200:
+        text = resp.text[:500]
+        raise RuntimeError(f"DeepSeek 接口返回 {resp.status_code}：{text}")
+
+    for raw in resp.iter_lines(decode_unicode=True):
+        if not raw:
+            continue
+        line = raw.strip()
+        if line.startswith("data:"):
+            data = line[5:].strip()
+        elif line.startswith("data: "):
+            data = line[5:].strip()
+        else:
+            data = line
+        if not data or data == "[DONE]":
+            continue
+        try:
+            obj = json.loads(data)
+        except json.JSONDecodeError:
+            continue
+        choices = obj.get("choices") or []
+        if not choices:
+            continue
+        delta = choices[0].get("delta") or {}
+        content = delta.get("content")
+        if content:
+            yield content
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "DiaryBot/1.0"
+
+    def log_message(self, fmt: str, *args) -> None:
+        print(f"[{time.strftime('%H:%M:%S')}] {fmt % args}")
+
+    # ---------- helpers ----------
+    def send_json(self, obj, status: int = 200) -> None:
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_sse_headers(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache, no-transform")
+        self.send_header("Connection", "close")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        self.close_connection = True
+
+    def sse(self, event: str, data: dict) -> None:
+        payload = json.dumps(data, ensure_ascii=False)
+        self.wfile.write(f"event: {event}\n".encode("utf-8"))
+        self.wfile.write(f"data: {payload}\n\n".encode("utf-8"))
+        self.wfile.flush()
+
+    def read_body(self) -> dict:
+        length = int(self.headers.get("Content-Length", "0"))
+        if not length:
+            return {}
+        raw = self.rfile.read(length)
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except Exception:
+            return {}
+
+    # ---------- routing ----------
+    def do_GET(self) -> None:
+        parsed = urlparse(self.path)
+        path = unquote(parsed.path)
+        query = parse_qs(parsed.query)
+
+        if path == "/" or path == "/index.html":
+            return self.serve_static("index.html")
+        if path.startswith("/static/"):
+            return self.serve_static(path[len("/static/"):])
+        if path == "/api/diary":
+            return self.api_list_diary(query)
+        if path.startswith("/api/diary/"):
+            return self.api_get_diary(path.split("/")[-1])
+        if path == "/api/settings":
+            settings = load_settings()
+            return self.send_json(
+                {
+                    "base_url": settings.get("base_url") or DEFAULT_BASE_URL,
+                    "model": settings.get("model") or DEFAULT_MODEL,
+                    "temperature": settings.get("temperature", 0.8),
+                    "has_api_key": bool(get_api_key(settings)),
+                }
+            )
+        if path == "/api/bots":
+            return self.send_json({"bots": BOTS})
+        if path == "/api/export":
+            return self.api_export()
+        if path == "/api/health":
+            return self.send_json({"ok": True})
+        return self.send_json({"error": "not found"}, 404)
+
+    def do_POST(self) -> None:
+        parsed = urlparse(self.path)
+        path = unquote(parsed.path)
+        body = self.read_body()
+
+        if path == "/api/diary":
+            return self.api_create_diary(body)
+        if path == "/api/settings":
+            return self.api_save_settings(body)
+        if path == "/api/chat/stream":
+            return self.api_chat_stream(body)
+        if path == "/api/bots/dialogue/stream":
+            return self.api_dialogue_stream(body)
+        if path == "/api/import":
+            return self.api_import(body)
+        if path == "/api/chat/test":
+            return self.api_chat_test(body)
+        return self.send_json({"error": "not found"}, 404)
+
+    def do_PUT(self) -> None:
+        path = unquote(urlparse(self.path).path)
+        if path.startswith("/api/diary/"):
+            return self.api_update_diary(path.split("/")[-1], self.read_body())
+        return self.send_json({"error": "not found"}, 404)
+
+    def do_DELETE(self) -> None:
+        path = unquote(urlparse(self.path).path)
+        if path.startswith("/api/diary/"):
+            return self.api_delete_diary(path.split("/")[-1])
+        return self.send_json({"error": "not found"}, 404)
+
+    def do_OPTIONS(self) -> None:
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.end_headers()
+
+    # ---------- static ----------
+    def serve_static(self, rel: str) -> None:
+        if not rel or ".." in rel or rel.startswith("/"):
+            return self.send_json({"error": "bad path"}, 400)
+        target = (STATIC_DIR / rel).resolve()
+        if not str(target).startswith(str(STATIC_DIR.resolve())) or not target.exists():
+            return self.send_json({"error": "not found"}, 404)
+        content_type = {
+            ".html": "text/html; charset=utf-8",
+            ".css": "text/css; charset=utf-8",
+            ".js": "text/javascript; charset=utf-8",
+            ".json": "application/json; charset=utf-8",
+            ".svg": "image/svg+xml",
+            ".png": "image/png",
+            ".ico": "image/x-icon",
+        }.get(target.suffix, "application/octet-stream")
+        body = target.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(body)
+
+    # ---------- diary ----------
+    @staticmethod
+    def row_to_entry(row) -> dict:
+        entry = dict(row)
+        try:
+            entry["tags"] = json.loads(entry.get("tags") or "[]")
+        except Exception:
+            entry["tags"] = []
+        return entry
+
+    def api_list_diary(self, query: dict) -> None:
+        date = (query.get("date") or [None])[0]
+        with db() as conn:
+            if date:
+                rows = conn.execute(
+                    "SELECT * FROM diary WHERE date = ? ORDER BY created_at DESC", (date,)
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM diary ORDER BY date DESC").fetchall()
+        entries = [self.row_to_entry(r) for r in rows]
+        # 列表页返回摘要，减少载荷
+        for e in entries:
+            content = e.get("content") or ""
+            e["preview"] = content[:120].replace("\n", " ")
+        self.send_json({"entries": entries})
+
+    def api_get_diary(self, entry_id: str) -> None:
+        with db() as conn:
+            row = conn.execute("SELECT * FROM diary WHERE id = ?", (entry_id,)).fetchone()
+        if not row:
+            return self.send_json({"error": "not found"}, 404)
+        self.send_json({"entry": self.row_to_entry(row)})
+
+    def api_create_diary(self, body: dict) -> None:
+        date = (body.get("date") or time.strftime("%Y-%m-%d")).strip()
+        entry = {
+            "id": uuid.uuid4().hex,
+            "date": date,
+            "title": (body.get("title") or "").strip(),
+            "content": body.get("content") or "",
+            "mood": body.get("mood") or "",
+            "weather": body.get("weather") or "",
+            "tags": json.dumps(body.get("tags") or [], ensure_ascii=False),
+            "created_at": now_iso(),
+            "updated_at": now_iso(),
+        }
+        with db() as conn:
+            conn.execute(
+                """INSERT INTO diary
+                   (id, date, title, content, mood, weather, tags, created_at, updated_at)
+                   VALUES (:id, :date, :title, :content, :mood, :weather, :tags, :created_at, :updated_at)""",
+                entry,
+            )
+        self.send_json({"entry": entry}, 201)
+
+    def api_update_diary(self, entry_id: str, body: dict) -> None:
+        with db() as conn:
+            row = conn.execute("SELECT * FROM diary WHERE id = ?", (entry_id,)).fetchone()
+            if not row:
+                return self.send_json({"error": "not found"}, 404)
+            fields = {
+                "date": (body.get("date") or row["date"]).strip(),
+                "title": (body.get("title") if body.get("title") is not None else row["title"]).strip(),
+                "content": body.get("content") if body.get("content") is not None else row["content"],
+                "mood": body.get("mood") if body.get("mood") is not None else row["mood"],
+                "weather": body.get("weather") if body.get("weather") is not None else row["weather"],
+                "tags": json.dumps(body.get("tags") if body.get("tags") is not None else [], ensure_ascii=False),
+                "updated_at": now_iso(),
+            }
+            conn.execute(
+                """UPDATE diary SET date=:date, title=:title, content=:content,
+                   mood=:mood, weather=:weather, tags=:tags, updated_at=:updated_at
+                   WHERE id=:id""",
+                {**fields, "id": entry_id},
+            )
+            row = conn.execute("SELECT * FROM diary WHERE id = ?", (entry_id,)).fetchone()
+        self.send_json({"entry": self.row_to_entry(row)})
+
+    def api_delete_diary(self, entry_id: str) -> None:
+        with db() as conn:
+            cur = conn.execute("DELETE FROM diary WHERE id = ?", (entry_id,))
+        if cur.rowcount == 0:
+            return self.send_json({"error": "not found"}, 404)
+        self.send_json({"ok": True})
+
+    def api_export(self) -> None:
+        with db() as conn:
+            rows = conn.execute("SELECT * FROM diary ORDER BY date ASC").fetchall()
+        entries = [self.row_to_entry(r) for r in rows]
+        for e in entries:
+            e.pop("preview", None)
+        self.send_json(
+            {
+                "app": "diary-bot",
+                "version": 1,
+                "exported_at": now_iso(),
+                "entries": entries,
+            }
+        )
+
+    def api_import(self, body: dict) -> None:
+        entries = body.get("entries") or []
+        if not isinstance(entries, list):
+            return self.send_json({"error": "无效的导入数据"}, 400)
+        imported = 0
+        with db() as conn:
+            for item in entries:
+                if not isinstance(item, dict) or not item.get("date"):
+                    continue
+                entry_id = item.get("id") or uuid.uuid4().hex
+                conn.execute(
+                    """INSERT OR REPLACE INTO diary
+                       (id, date, title, content, mood, weather, tags, created_at, updated_at)
+                       VALUES (:id, :date, :title, :content, :mood, :weather, :tags, :created_at, :updated_at)""",
+                    {
+                        "id": entry_id,
+                        "date": item.get("date"),
+                        "title": item.get("title") or "",
+                        "content": item.get("content") or "",
+                        "mood": item.get("mood") or "",
+                        "weather": item.get("weather") or "",
+                        "tags": json.dumps(item.get("tags") or [], ensure_ascii=False),
+                        "created_at": item.get("created_at") or now_iso(),
+                        "updated_at": item.get("updated_at") or now_iso(),
+                    },
+                )
+                imported += 1
+        self.send_json({"imported": imported})
+
+    # ---------- settings ----------
+    def api_save_settings(self, body: dict) -> None:
+        settings = load_settings()
+        if "api_key" in body and body["api_key"] is not None:
+            settings["api_key"] = str(body["api_key"]).strip()
+        for key in ("base_url", "model"):
+            if body.get(key):
+                settings[key] = str(body[key]).strip()
+        if "temperature" in body and body["temperature"] is not None:
+            try:
+                settings["temperature"] = max(0.0, min(1.5, float(body["temperature"])))
+            except Exception:
+                pass
+        save_settings(settings)
+        self.send_json(
+            {
+                "base_url": settings.get("base_url") or DEFAULT_BASE_URL,
+                "model": settings.get("model") or DEFAULT_MODEL,
+                "temperature": settings.get("temperature", 0.8),
+                "has_api_key": bool(get_api_key(settings)),
+            }
+        )
+
+    def api_chat_test(self, body: dict) -> None:
+        settings = load_settings()
+        try:
+            chunks = list(
+                deepseek_stream(
+                    [{"role": "user", "content": "你好，请用一句话介绍你自己。"}],
+                    settings,
+                    float(settings.get("temperature", 0.8)),
+                )
+            )
+            self.send_json({"ok": True, "reply": "".join(chunks)})
+        except Exception as exc:
+            self.send_json({"ok": False, "error": str(exc)}, 200)
+
+    # ---------- chat ----------
+    def _stream_chat(self, bot_id: str, messages: list[dict], temperature: float) -> None:
+        settings = load_settings()
+        bot = BOTS.get(bot_id) or BOTS["nuan"]
+        full = [{"role": "system", "content": bot["persona"]}]
+        for m in messages:
+            role = m.get("role")
+            if role in ("user", "assistant"):
+                full.append({"role": role, "content": m.get("content", "")})
+        try:
+            self.sse("start", {"bot": bot_id, "name": bot["name"]})
+            for token in deepseek_stream(full, settings, temperature):
+                self.sse("token", {"bot": bot_id, "text": token})
+            self.sse("done", {"bot": bot_id})
+        except Exception as exc:
+            self.sse("error", {"bot": bot_id, "message": str(exc)})
+
+    def api_chat_stream(self, body: dict) -> None:
+        bot_id = body.get("bot") or "nuan"
+        messages = body.get("messages") or []
+        if not messages:
+            messages = [{"role": "user", "content": "你好"}]
+        try:
+            temperature = max(0.0, min(1.5, float(body.get("temperature", 0.8))))
+        except Exception:
+            temperature = 0.8
+        self.send_sse_headers()
+        self._stream_chat(bot_id, messages, temperature)
+
+    def api_dialogue_stream(self, body: dict) -> None:
+        bot_ids = [b for b in (body.get("bots") or []) if b in BOTS]
+        if not bot_ids:
+            bot_ids = list(BOTS.keys())[:2]
+        topic = (body.get("topic") or "随便聊聊最近的生活和心情").strip()
+        turns = int(body.get("turns") or 6)
+        turns = max(2, min(20, turns))
+        settings = load_settings()
+
+        self.send_sse_headers()
+        try:
+            self.sse("start", {"bots": bot_ids, "turns": turns})
+            history: list[dict] = [
+                {
+                    "role": "user",
+                    "content": (
+                        "这是一场多个机器人之间的群聊。请围绕话题开始："
+                        f"“{topic}”。每位参与者都用中文，轮流发言，保持自然、"
+                        "有趣、像真正的朋友聊天。"
+                    ),
+                }
+            ]
+            participants = "、".join(f"{BOTS[b]['name']}（{BOTS[b]['title']}）" for b in bot_ids)
+            for i in range(turns):
+                bot_id = bot_ids[i % len(bot_ids)]
+                bot = BOTS[bot_id]
+                system = (
+                    f"你正在参与一场多人聊天，参与者：{participants}。"
+                    f"你的身份是「{bot['name']}」，性格定位：{bot['title']}。\n"
+                    f"你的发言准则：{bot['persona']}\n"
+                    "请只说你自己这一轮该说的话，不要替别人发言，不要用“某某说：”这种格式开头。"
+                )
+                full = [{"role": "system", "content": system}, *history]
+                content_parts: list[str] = []
+                for token in deepseek_stream(
+                    full, settings, float(settings.get("temperature", 0.9))
+                ):
+                    content_parts.append(token)
+                    self.sse("token", {"bot": bot_id, "text": token, "turn": i})
+                reply = "".join(content_parts).strip()
+                if not reply:
+                    reply = "（沉默了一下）"
+                history.append(
+                    {"role": "assistant", "content": f"{bot['name']}：{reply}"}
+                )
+                self.sse("turn_end", {"bot": bot_id, "turn": i, "text": reply})
+            self.sse("done", {"bots": bot_ids})
+        except Exception as exc:
+            self.sse("error", {"message": str(exc)})
+
+
+def main() -> None:
+    ensure_dirs()
+    init_db()
+    server = ThreadingHTTPServer((HOST, PORT), Handler)
+    print(f"日记本已启动：http://{HOST}:{PORT}")
+    print("按 Ctrl+C 退出")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\n已退出")
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

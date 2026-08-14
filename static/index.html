@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>拾光日记 · 机器人伙伴 · 五子棋</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body data-mood="calm">
+  <div class="app">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <span class="brand-leaf">🍃</span>
+        </div>
+        <div>
+          <div class="brand-name">拾光日记</div>
+          <div class="brand-sub">把日子轻轻收藏</div>
+        </div>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-item is-active" data-page="diary">
+          <span class="nav-icon">📖</span><span>日记本</span>
+        </button>
+        <button class="nav-item" data-page="robots">
+          <span class="nav-icon">🤖</span><span>机器人伙伴</span>
+        </button>
+        <button class="nav-item" data-page="gomoku">
+          <span class="nav-icon">♟️</span><span>五子棋</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="today-chip" id="todayChip"></div>
+        <button class="settings-btn" id="openSettingsBtn">
+          <span>⚙️</span><span>设置</span>
+        </button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <button class="mobile-menu-btn" id="mobileMenuBtn" aria-label="菜单">☰</button>
+        <h1 class="page-title" id="pageTitle">日记本</h1>
+        <div class="topbar-actions">
+          <span class="mood-indicator" id="moodIndicator">🌿 平静</span>
+        </div>
+      </header>
+
+      <!-- 日记 -->
+      <section class="page is-active" id="page-diary">
+        <div class="diary-layout">
+          <div class="diary-left">
+            <div class="card calendar-card">
+              <div class="card-head">
+                <div>
+                  <h2 id="calTitle">2026年8月</h2>
+                  <p class="muted" id="calHint">点击日期，跳转到那天的日记</p>
+                </div>
+                <div class="cal-nav">
+                  <button class="icon-btn" id="prevMonth" title="上一月">‹</button>
+                  <button class="text-btn" id="todayBtn">今天</button>
+                  <button class="icon-btn" id="nextMonth" title="下一月">›</button>
+                </div>
+              </div>
+              <div class="calendar" id="calendar"></div>
+              <div class="month-list" id="monthList"></div>
+            </div>
+          </div>
+
+          <div class="diary-right">
+            <div class="card editor-card">
+              <div class="editor-toolbar">
+                <input class="date-input" type="date" id="diaryDate" aria-label="日期">
+                <div class="mood-picker" id="moodPicker" title="选择心情，界面会随之变化"></div>
+                <div class="weather-picker" id="weatherPicker" title="天气"></div>
+                <button class="ghost-btn danger" id="deleteEntryBtn" title="删除这篇日记">删除</button>
+              </div>
+              <input class="title-input" id="diaryTitle" placeholder="给今天起个标题（可留空）">
+              <textarea class="content-input" id="diaryContent" placeholder="今天发生了什么？写下来吧…&#10;&#10;支持简单的 Markdown：**加粗**、*斜体*、# 标题、- 列表"></textarea>
+              <div class="editor-foot">
+                <div class="tag-editor">
+                  <span class="tag-label">🏷️ 标签</span>
+                  <input id="tagInput" placeholder="回车添加标签">
+                  <div class="tag-list" id="tagList"></div>
+                </div>
+                <div class="editor-actions">
+                  <span class="word-count" id="wordCount">0 字</span>
+                  <span class="save-state" id="saveState"></span>
+                  <button class="primary-btn" id="saveEntryBtn">保存日记</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="card preview-card">
+              <div class="card-head">
+                <h2>预览</h2>
+                <span class="muted" id="previewDate"></span>
+              </div>
+              <article class="markdown-body" id="diaryPreview">
+                <p class="empty-hint">写下的内容会在这里实时预览。</p>
+              </article>
+            </div>
+
+            <div class="card search-card">
+              <div class="card-head">
+                <h2>搜索</h2>
+                <div class="tool-row">
+                  <input class="search-input" id="searchInput" placeholder="关键词 / 标签 / 心情">
+                  <button class="ghost-btn" id="exportBtn">导出</button>
+                  <button class="ghost-btn" id="importBtn">导入</button>
+                  <input type="file" id="importFile" accept="application/json" hidden>
+                </div>
+              </div>
+              <div class="search-results" id="searchResults"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 机器人 -->
+      <section class="page" id="page-robots">
+        <div class="robots-layout">
+          <div class="card bot-stage-card">
+            <div class="card-head">
+              <div>
+                <h2>机器人伙伴</h2>
+                <p class="muted">点击头像选择或取消，选中后可一起聊天，也能让它们互相聊天</p>
+              </div>
+              <div class="stage-actions">
+                <button class="ghost-btn" id="selectAllBots">全部出现</button>
+                <button class="ghost-btn" id="clearBots">只留一个</button>
+              </div>
+            </div>
+            <div class="bot-gallery" id="botGallery"></div>
+            <div class="stage" id="botStage"></div>
+          </div>
+
+          <div class="card chat-card">
+            <div class="card-head">
+              <div>
+                <h2>聊天室</h2>
+                <p class="muted" id="chatModeHint">和选中的伙伴聊天</p>
+              </div>
+              <div class="chat-actions">
+                <button class="secondary-btn" id="interbotBtn">让它们自己聊</button>
+                <button class="ghost-btn danger" id="stopChatBtn" hidden>停止</button>
+                <button class="ghost-btn" id="clearChatBtn">清空</button>
+              </div>
+            </div>
+            <div class="chat-log" id="chatLog"></div>
+            <div class="chat-inputbar">
+              <input id="chatInput" placeholder="输入想说的话，回车发送…">
+              <button class="primary-btn" id="sendChatBtn">发送</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 五子棋 -->
+      <section class="page" id="page-gomoku">
+        <div class="gomoku-layout">
+          <div class="card board-card">
+            <div class="card-head">
+              <div>
+                <h2>五子棋</h2>
+                <p class="muted" id="gomokuStatus">黑棋先手</p>
+              </div>
+              <div class="gomoku-controls">
+                <select id="gomokuMode" class="select">
+                  <option value="pvp">双人对战</option>
+                  <option value="ai">人机对战</option>
+                </select>
+                <select id="gomokuDifficulty" class="select">
+                  <option value="easy">简单</option>
+                  <option value="medium" selected>中等</option>
+                  <option value="hard">困难</option>
+                </select>
+                <button class="ghost-btn" id="gomokuUndo">悔棋</button>
+                <button class="ghost-btn" id="gomokuRestart">重开</button>
+              </div>
+            </div>
+            <div class="board-wrap">
+              <canvas id="gomokuBoard" width="600" height="600"></canvas>
+            </div>
+            <div class="gomoku-foot">
+              <span class="stone-legend"><i class="stone black"></i> 黑棋</span>
+              <span class="stone-legend"><i class="stone white"></i> 白棋</span>
+              <span class="muted" id="gomokuMoveCount">0 步</span>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 设置弹窗 -->
+  <div class="modal-backdrop" id="settingsModal" hidden>
+    <div class="modal">
+      <div class="modal-head">
+        <h2>设置</h2>
+        <button class="icon-btn" id="closeSettingsBtn">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted">
+          机器人聊天需要连接 DeepSeek Pro 的 API。请到
+          <span class="mono">platform.deepseek.com</span> 创建 API Key 并填入下方。
+        </p>
+        <label class="field">
+          <span>DeepSeek API Key</span>
+          <input type="password" id="settingsApiKey" placeholder="sk-..." autocomplete="off">
+        </label>
+        <label class="field">
+          <span>接口地址（可选）</span>
+          <input type="text" id="settingsBaseUrl" placeholder="https://api.deepseek.com">
+        </label>
+        <label class="field">
+          <span>模型</span>
+          <input type="text" id="settingsModel" placeholder="deepseek-chat">
+        </label>
+        <label class="field">
+          <span>语气温度（0 稳定 · 1.5 天马行空）</span>
+          <input type="range" id="settingsTemperature" min="0" max="1.5" step="0.1">
+          <output id="temperatureValue">0.8</output>
+        </label>
+        <div class="modal-actions">
+          <button class="ghost-btn" id="testApiBtn">测试连接</button>
+          <span class="muted" id="testResult"></span>
+          <button class="primary-btn" id="saveSettingsBtn">保存</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
