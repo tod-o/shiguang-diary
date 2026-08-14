@@ -9,11 +9,14 @@
 from __future__ import annotations
 
 import json
+import mimetypes
 import os
+import re
 import sqlite3
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
@@ -26,12 +29,16 @@ STATIC_DIR = ROOT / "static"
 DATA_DIR = ROOT / "data"
 DB_PATH = DATA_DIR / "diary.db"
 SETTINGS_PATH = DATA_DIR / "settings.json"
+CALENDAR_CACHE_PATH = DATA_DIR / "calendar_cache.json"
+HISTORY_CACHE_PATH = DATA_DIR / "history_cache.json"
+CACHE_LOCK = threading.Lock()
 
 HOST = os.environ.get("HOST", "127.0.0.1")
 PORT = int(os.environ.get("PORT", "8765"))
 
 DEFAULT_BASE_URL = "https://api.deepseek.com"
 DEFAULT_MODEL = "deepseek-chat"
+DEFAULT_MUSIC_FOLDER = r"C:\Users\Administrator\Music"
 
 
 def ensure_dirs() -> None:
@@ -84,6 +91,141 @@ def save_settings(settings: dict) -> None:
 
 def now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def load_json_cache(path: Path) -> dict:
+    if path.exists():
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+    return {}
+
+
+def save_json_cache(path: Path, data: dict) -> None:
+    ensure_dirs()
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+def fetch_text(url: str, timeout: int = 12) -> str:
+    resp = requests.get(
+        url,
+        timeout=timeout,
+        headers={"User-Agent": "Mozilla/5.0 (DiaryApp)"},
+    )
+    resp.raise_for_status()
+    return resp.text
+
+
+def fetch_calendar_day(date_str: str) -> dict:
+    """获取某天的农历/节日/节气等信息（来自 timelessq，在线实时获取）。"""
+    with CACHE_LOCK:
+        cache = load_json_cache(CALENDAR_CACHE_PATH)
+        cached = cache.get(date_str)
+    # 缓存 6 小时，保证不会一直用旧数据
+    if cached and time.time() - cached.get("_t", 0) < 6 * 3600:
+        return cached.get("data") or {}
+    try:
+        obj = json.loads(fetch_text(f"https://api.timelessq.com/time?datetime={date_str}"))
+        data = obj.get("data") or {}
+        lunar = data.get("lunar") or {}
+        result = {
+            "date": date_str,
+            "lunar": {
+                "cnDay": lunar.get("cnDay", ""),
+                "cnMonth": lunar.get("cnMonth", ""),
+                "zodiac": lunar.get("zodiac", ""),
+                "cyclicalYear": lunar.get("cyclicalYear", ""),
+            },
+            "festivals": data.get("festivals") or [],
+            "astro": data.get("astro", ""),
+            "jieqi": (lunar.get("solarTerms") or {}).get("name", "")
+            if isinstance(lunar.get("solarTerms"), dict)
+            else "",
+            "yi": (data.get("almanac") or {}).get("yi", ""),
+            "ji": (data.get("almanac") or {}).get("ji", ""),
+        }
+        with CACHE_LOCK:
+            cache = load_json_cache(CALENDAR_CACHE_PATH)
+            cache[date_str] = {"_t": time.time(), "data": result}
+            save_json_cache(CALENDAR_CACHE_PATH, cache)
+        return result
+    except Exception:
+        return {
+            "date": date_str,
+            "lunar": {},
+            "festivals": [],
+            "astro": "",
+            "jieqi": "",
+            "yi": "",
+            "ji": "",
+            "error": True,
+        }
+
+
+def fetch_calendar_month(year: int, month: int) -> list[dict]:
+    """获取某月每一天的农历信息（并发抓取并缓存）。"""
+    days_in_month = 31
+    if month == 12:
+        days_in_month = 31
+    else:
+        import calendar as _cal
+        days_in_month = _cal.monthrange(year, month)[1]
+    dates = [f"{year}-{month:02d}-{d:02d}" for d in range(1, days_in_month + 1)]
+    results: dict[str, dict] = {}
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = {pool.submit(fetch_calendar_day, d): d for d in dates}
+        for fut in as_completed(futures):
+            d = futures[fut]
+            try:
+                results[d] = fut.result()
+            except Exception:
+                results[d] = {"date": d, "lunar": {}, "festivals": [], "error": True}
+    return [results[d] for d in dates]
+
+
+def fetch_history(month: int, day: int) -> list[dict]:
+    """获取历史上的今天（来自 mxin.moe，在线实时获取）。"""
+    key = f"{month:02d}-{day:02d}"
+    with CACHE_LOCK:
+        cache = load_json_cache(HISTORY_CACHE_PATH)
+        cached = cache.get(key)
+    if cached and time.time() - cached.get("_t", 0) < 12 * 3600:
+        return cached.get("list") or []
+    try:
+        obj = json.loads(fetch_text(f"https://api.mxin.moe/api/v1/history?month={month}&day={day}"))
+        data = obj.get("data") or {}
+        events = data.get("list") or []
+        with CACHE_LOCK:
+            cache = load_json_cache(HISTORY_CACHE_PATH)
+            cache[key] = {"_t": time.time(), "list": events}
+            save_json_cache(HISTORY_CACHE_PATH, cache)
+        return events
+    except Exception:
+        return []
+
+
+def resolve_music_root(settings: dict) -> Path:
+    folder = (settings.get("music_folder") or DEFAULT_MUSIC_FOLDER).strip()
+    return Path(folder).expanduser().resolve()
+
+
+def list_music(settings: dict) -> list[dict]:
+    root = resolve_music_root(settings)
+    if not root.exists() or not root.is_dir():
+        return []
+    exts = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aac"}
+    items = []
+    for p in sorted(root.iterdir()):
+        if p.is_file() and p.suffix.lower() in exts:
+            items.append(
+                {
+                    "name": p.name,
+                    "path": p.name,
+                    "size": p.stat().st_size,
+                }
+            )
+    return items
 
 
 BOTS = {
@@ -146,7 +288,7 @@ def get_api_key(settings: dict) -> str:
     return (settings.get("api_key") or os.environ.get("DEEPSEEK_API_KEY") or "").strip()
 
 
-def deepseek_stream(messages: list[dict], settings: dict, temperature: float):
+def deepseek_stream(messages: list[dict], settings: dict, temperature: float, max_tokens: int | None = None):
     """调用 DeepSeek Chat Completions 的流式接口，逐块 yield 文本。"""
     api_key = get_api_key(settings)
     if not api_key:
@@ -170,6 +312,8 @@ def deepseek_stream(messages: list[dict], settings: dict, temperature: float):
         "stream": True,
         "temperature": temperature,
     }
+    if max_tokens is not None:
+        payload["max_tokens"] = max_tokens
     resp = requests.post(
         base_url,
         headers=headers,
@@ -269,10 +413,35 @@ class Handler(BaseHTTPRequestHandler):
                     "model": settings.get("model") or DEFAULT_MODEL,
                     "temperature": settings.get("temperature", 0.8),
                     "has_api_key": bool(get_api_key(settings)),
+                    "music_folder": settings.get("music_folder") or DEFAULT_MUSIC_FOLDER,
+                    "comments_enabled": settings.get("comments_enabled", True),
+                    "data_folder": str(DATA_DIR.resolve()),
                 }
             )
         if path == "/api/bots":
             return self.send_json({"bots": BOTS})
+        if path == "/api/calendar/month":
+            try:
+                year = int((query.get("year") or [str(time.localtime().tm_year)])[0])
+                month = int((query.get("month") or [str(time.localtime().tm_mon)])[0])
+                month = max(1, min(12, month))
+            except Exception:
+                year, month = time.localtime().tm_year, time.localtime().tm_mon
+            return self.send_json({"days": fetch_calendar_month(year, month)})
+        if path == "/api/calendar/day":
+            date = (query.get("date") or [time.strftime("%Y-%m-%d")])[0]
+            return self.send_json({"day": fetch_calendar_day(date)})
+        if path == "/api/calendar/history":
+            try:
+                month = int((query.get("month") or [str(time.localtime().tm_mon)])[0])
+                day = int((query.get("day") or [str(time.localtime().tm_mday)])[0])
+            except Exception:
+                month, day = time.localtime().tm_mon, time.localtime().tm_mday
+            return self.send_json({"events": fetch_history(month, day)})
+        if path == "/api/music":
+            return self.send_json({"tracks": list_music(load_settings())})
+        if path == "/api/music/stream":
+            return self.api_music_stream(query)
         if path == "/api/export":
             return self.api_export()
         if path == "/api/health":
@@ -286,6 +455,9 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/diary":
             return self.api_create_diary(body)
+        if path.startswith("/api/diary/") and path.endswith("/comments"):
+            entry_id = path[len("/api/diary/"):-len("/comments")]
+            return self.api_diary_comments(entry_id)
         if path == "/api/settings":
             return self.api_save_settings(body)
         if path == "/api/chat/stream":
@@ -426,6 +598,120 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"error": "not found"}, 404)
         self.send_json({"ok": True})
 
+    # ---------- music ----------
+    def api_music_stream(self, query: dict) -> None:
+        name = (query.get("path") or query.get("file") or [""])[0]
+        if not name:
+            return self.send_json({"error": "缺少文件参数"}, 400)
+        root = resolve_music_root(load_settings())
+        target = (root / name).resolve()
+        if not str(target).startswith(str(root)) or not target.is_file():
+            return self.send_json({"error": "文件不存在"}, 404)
+        size = target.stat().st_size
+        ctype = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+        range_header = self.headers.get("Range")
+        if range_header:
+            m = re.match(r"bytes=(\d*)-(\d*)", range_header)
+            if m:
+                start = int(m.group(1) or 0)
+                end = int(m.group(2) or size - 1)
+                end = min(end, size - 1)
+                start = max(0, min(start, end))
+                length = end - start + 1
+                self.send_response(206)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                self.send_header("Content-Length", str(length))
+                self.end_headers()
+                with target.open("rb") as f:
+                    f.seek(start)
+                    remaining = length
+                    while remaining > 0:
+                        chunk = f.read(min(64 * 1024, remaining))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        remaining -= len(chunk)
+                return
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(size))
+        self.end_headers()
+        with target.open("rb") as f:
+            while True:
+                chunk = f.read(64 * 1024)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+
+    # ---------- 机器人点评 ----------
+    @staticmethod
+    def _gen_comment(history: list[dict], settings: dict, bot: dict, reply: bool = False) -> str:
+        if reply:
+            system = (
+                f"你是「{bot['name']}」，性格定位：{bot['title']}。"
+                "现在你和另一位伙伴正在主人日记下方的评论区互动。请接着上面的话，"
+                "用 1-2 句话自然回应，仍然围绕主人的日记与心情，像朋友之间真实对话。"
+                "不要用“某某说：”开头。"
+            )
+        else:
+            system = (
+                f"你是「{bot['name']}」，性格定位：{bot['title']}。"
+                "请阅读主人这篇日记，然后像贴心的伙伴在评论区留言："
+                "先接住主人的心情，再给出恰到好处的安慰、鼓励或提醒。"
+                "用中文，1-3 句话，自然、不说教。"
+            )
+        messages = [{"role": "system", "content": system}, *history]
+        try:
+            text = "".join(
+                deepseek_stream(messages, settings, 0.85, max_tokens=90)
+            ).strip()
+        except Exception:
+            text = ""
+        return text or "（我想了想，决定安静地陪你一会儿。）"
+
+    def api_diary_comments(self, entry_id: str) -> None:
+        with db() as conn:
+            row = conn.execute("SELECT * FROM diary WHERE id = ?", (entry_id,)).fetchone()
+        if not row:
+            return self.send_json({"error": "not found"}, 404)
+        settings = load_settings()
+        if not settings.get("comments_enabled", True):
+            return self.send_json({"comments": [], "disabled": True})
+        if not get_api_key(settings):
+            return self.send_json({"comments": [], "disabled": True, "reason": "no_key"})
+
+        entry = self.row_to_entry(row)
+        content = (entry.get("title") or "") + "\n" + (entry.get("content") or "")
+        mood = entry.get("mood") or ""
+        bot_a = BOTS["nuan"]
+        bot_b = BOTS["sassy"]
+        history = [
+            {
+                "role": "user",
+                "content": f"这是主人刚写的日记。心情：{mood or '未标注'}。内容如下：\n{content[:900]}",
+            }
+        ]
+        try:
+            c1 = self._gen_comment(history, settings, bot_a)
+            history.append({"role": "assistant", "content": f"{bot_a['name']}：{c1}"})
+            c2 = self._gen_comment(history, settings, bot_b)
+            history.append({"role": "assistant", "content": f"{bot_b['name']}：{c2}"})
+            c3 = self._gen_comment(history, settings, bot_a, reply=True)
+            history.append({"role": "assistant", "content": f"{bot_a['name']}：{c3}"})
+            c4 = self._gen_comment(history, settings, bot_b, reply=True)
+            comments = [
+                {"bot": "nuan", "name": bot_a["name"], "emoji": bot_a["emoji"], "text": c1},
+                {"bot": "sassy", "name": bot_b["name"], "emoji": bot_b["emoji"], "text": c2},
+                {"bot": "nuan", "name": bot_a["name"], "emoji": bot_a["emoji"], "text": c3},
+                {"bot": "sassy", "name": bot_b["name"], "emoji": bot_b["emoji"], "text": c4},
+            ]
+            return self.send_json({"comments": comments})
+        except Exception as exc:
+            return self.send_json({"comments": [], "error": str(exc)})
+
     def api_export(self) -> None:
         with db() as conn:
             rows = conn.execute("SELECT * FROM diary ORDER BY date ASC").fetchall()
@@ -478,6 +764,10 @@ class Handler(BaseHTTPRequestHandler):
         for key in ("base_url", "model"):
             if body.get(key):
                 settings[key] = str(body[key]).strip()
+        if body.get("music_folder"):
+            settings["music_folder"] = str(body["music_folder"]).strip()
+        if "comments_enabled" in body and body["comments_enabled"] is not None:
+            settings["comments_enabled"] = bool(body["comments_enabled"])
         if "temperature" in body and body["temperature"] is not None:
             try:
                 settings["temperature"] = max(0.0, min(1.5, float(body["temperature"])))
@@ -490,6 +780,9 @@ class Handler(BaseHTTPRequestHandler):
                 "model": settings.get("model") or DEFAULT_MODEL,
                 "temperature": settings.get("temperature", 0.8),
                 "has_api_key": bool(get_api_key(settings)),
+                "music_folder": settings.get("music_folder") or DEFAULT_MUSIC_FOLDER,
+                "comments_enabled": settings.get("comments_enabled", True),
+                "data_folder": str(DATA_DIR.resolve()),
             }
         )
 
