@@ -45,17 +45,7 @@ def ensure_dirs() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 
-def db() -> sqlite3.Connection:
-    ensure_dirs()
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    return conn
-
-
-def init_db() -> None:
-    with db() as conn:
-        conn.execute(
-            """
+DIARY_SCHEMA = """
             CREATE TABLE IF NOT EXISTS diary (
                 id TEXT PRIMARY KEY,
                 date TEXT NOT NULL,
@@ -68,8 +58,60 @@ def init_db() -> None:
                 updated_at TEXT NOT NULL
             )
             """
-        )
+
+
+def current_db_path(settings: dict | None = None) -> Path:
+    settings = settings if settings is not None else load_settings()
+    folder = (settings.get("data_folder") or "").strip()
+    if folder:
+        try:
+            p = Path(folder).expanduser().resolve()
+            p.mkdir(parents=True, exist_ok=True)
+            return p / "diary.db"
+        except Exception:
+            pass
+    ensure_dirs()
+    return DB_PATH
+
+
+def db() -> sqlite3.Connection:
+    ensure_dirs()
+    conn = sqlite3.connect(str(current_db_path()))
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db() -> None:
+    with db() as conn:
+        conn.execute(DIARY_SCHEMA)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_diary_date ON diary(date)")
+
+
+def migrate_diary(old_folder: str, new_folder: str) -> None:
+    """把旧日记库迁移到新选择的文件夹（不丢数据）。"""
+    old_path = DB_PATH if not old_folder else Path(old_folder).expanduser().resolve() / "diary.db"
+    new_path = Path(new_folder).expanduser().resolve() / "diary.db"
+    if old_path == new_path or not old_path.exists():
+        return
+    try:
+        new_path.parent.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        return
+    src = sqlite3.connect(str(old_path))
+    src.row_factory = sqlite3.Row
+    dst = sqlite3.connect(str(new_path))
+    dst.execute(DIARY_SCHEMA)
+    dst.execute("CREATE INDEX IF NOT EXISTS idx_diary_date ON diary(date)")
+    for row in src.execute("SELECT * FROM diary").fetchall():
+        dst.execute(
+            """INSERT OR REPLACE INTO diary
+               (id, date, title, content, mood, weather, tags, created_at, updated_at)
+               VALUES (:id, :date, :title, :content, :mood, :weather, :tags, :created_at, :updated_at)""",
+            dict(row),
+        )
+    dst.commit()
+    src.close()
+    dst.close()
 
 
 def load_settings() -> dict:
@@ -415,7 +457,7 @@ class Handler(BaseHTTPRequestHandler):
                     "has_api_key": bool(get_api_key(settings)),
                     "music_folder": settings.get("music_folder") or DEFAULT_MUSIC_FOLDER,
                     "comments_enabled": settings.get("comments_enabled", True),
-                    "data_folder": str(DATA_DIR.resolve()),
+                    "data_folder": settings.get("data_folder") or str(DATA_DIR.resolve()),
                 }
             )
         if path == "/api/bots":
@@ -759,6 +801,12 @@ class Handler(BaseHTTPRequestHandler):
     # ---------- settings ----------
     def api_save_settings(self, body: dict) -> None:
         settings = load_settings()
+        if body.get("data_folder"):
+            new_folder = str(body["data_folder"]).strip()
+            old_folder = settings.get("data_folder") or ""
+            if new_folder != old_folder:
+                migrate_diary(old_folder, new_folder)
+                settings["data_folder"] = new_folder
         if "api_key" in body and body["api_key"] is not None:
             settings["api_key"] = str(body["api_key"]).strip()
         for key in ("base_url", "model"):
@@ -782,7 +830,7 @@ class Handler(BaseHTTPRequestHandler):
                 "has_api_key": bool(get_api_key(settings)),
                 "music_folder": settings.get("music_folder") or DEFAULT_MUSIC_FOLDER,
                 "comments_enabled": settings.get("comments_enabled", True),
-                "data_folder": str(DATA_DIR.resolve()),
+                "data_folder": settings.get("data_folder") or str(DATA_DIR.resolve()),
             }
         )
 

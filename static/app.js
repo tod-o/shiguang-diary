@@ -1169,6 +1169,7 @@ async function saveSettings(extra = {}, toastMsg = true) {
     model: $("#settingsModel").value.trim(),
     temperature: parseFloat($("#settingsTemperature").value),
     music_folder: $("#settingsMusicFolder").value.trim(),
+    data_folder: $("#settingsDataFolder").value.trim(),
     comments_enabled: $("#settingsCommentsEnabled").checked,
     ...extra,
   };
