@@ -91,26 +91,27 @@ def migrate_diary(old_folder: str, new_folder: str) -> None:
     """把旧日记库迁移到新选择的文件夹（不丢数据）。"""
     old_path = DB_PATH if not old_folder else Path(old_folder).expanduser().resolve() / "diary.db"
     new_path = Path(new_folder).expanduser().resolve() / "diary.db"
-    if old_path == new_path or not old_path.exists():
+    if old_path == new_path:
         return
     try:
         new_path.parent.mkdir(parents=True, exist_ok=True)
     except Exception:
         return
-    src = sqlite3.connect(str(old_path))
-    src.row_factory = sqlite3.Row
     dst = sqlite3.connect(str(new_path))
     dst.execute(DIARY_SCHEMA)
     dst.execute("CREATE INDEX IF NOT EXISTS idx_diary_date ON diary(date)")
-    for row in src.execute("SELECT * FROM diary").fetchall():
-        dst.execute(
-            """INSERT OR REPLACE INTO diary
-               (id, date, title, content, mood, weather, tags, created_at, updated_at)
-               VALUES (:id, :date, :title, :content, :mood, :weather, :tags, :created_at, :updated_at)""",
-            dict(row),
-        )
+    if old_path.exists():
+        src = sqlite3.connect(str(old_path))
+        src.row_factory = sqlite3.Row
+        for row in src.execute("SELECT * FROM diary").fetchall():
+            dst.execute(
+                """INSERT OR REPLACE INTO diary
+                   (id, date, title, content, mood, weather, tags, created_at, updated_at)
+                   VALUES (:id, :date, :title, :content, :mood, :weather, :tags, :created_at, :updated_at)""",
+                dict(row),
+            )
+        src.close()
     dst.commit()
-    src.close()
     dst.close()
 
 
