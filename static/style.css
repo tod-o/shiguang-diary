@@ -252,11 +252,17 @@ body.sidebar-collapsed .expand-cal-btn { display: grid; place-items: center; }
 .bot-title-sm { font-size: 10.5px; color: var(--muted); }
 .bot-check { font-size: 11px; color: var(--accent); min-height: 15px; }
 
-.stage { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; align-items: flex-end; padding: 14px 12px; min-height: 160px; background: linear-gradient(180deg, color-mix(in srgb, var(--surface-2) 30%, transparent), transparent); border-top: 1px solid var(--border); }
-.stage-empty { color: var(--muted); padding: 40px 10px; text-align: center; font-size: 13px; }
-.stage-bot { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 110px; animation: popIn .5s var(--ease); }
-@keyframes popIn { from { opacity: 0; transform: translateY(12px) scale(.9); } to { opacity: 1; transform: none; } }
+.stage { display: flex; flex-direction: column; padding: 0; min-height: 160px; background: linear-gradient(180deg, color-mix(in srgb, var(--surface-2) 30%, transparent), transparent); border-top: 1px solid var(--border); }
+.live2d-stage { position: relative; height: 236px; flex-shrink: 0; }
+.live2d-stage canvas { width: 100%; height: 100%; display: block; }
+.live2d-stage::before { content: ""; position: absolute; inset: 12px 20% 4px; border-radius: 50%; background: radial-gradient(ellipse, color-mix(in srgb, var(--accent) 16%, transparent), transparent 70%); pointer-events: none; }
+#stageCaptions { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; align-items: flex-end; padding: 4px 12px 12px; }
 .bot-avatar-lg { width: 76px; height: 76px; filter: drop-shadow(0 10px 14px color-mix(in srgb, var(--accent) 22%, transparent)); }
+.stage-empty { color: var(--muted); padding: 40px 10px; text-align: center; font-size: 13px; }
+.stage-bot { display: flex; flex-direction: column; align-items: center; gap: 6px; animation: popIn .5s var(--ease); }
+.stage-bot.is-active .bot-name-lg { color: var(--accent); }
+.stage-bot.is-active .typing-bubble { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+@keyframes popIn { from { opacity: 0; transform: translateY(12px) scale(.9); } to { opacity: 1; transform: none; } }
 .stage-bot .bot-name-lg { font-size: 13px; font-weight: 700; }
 .typing-bubble { position: relative; max-width: 170px; padding: 8px 11px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border); font-size: 12px; line-height: 1.5; box-shadow: 0 8px 18px rgba(0,0,0,.06); min-height: 32px; word-break: break-word; }
 .typing-bubble::after { content: ""; position: absolute; bottom: -6px; left: 50%; transform: translateX(-50%); width: 12px; height: 12px; background: var(--surface); border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); rotate: 45deg; }
@@ -357,6 +363,17 @@ body.sidebar-collapsed .expand-cal-btn { display: grid; place-items: center; }
 
 .toast { position: fixed; left: 50%; bottom: 80px; transform: translateX(-50%) translateY(80px); background: color-mix(in srgb, var(--text) 92%, transparent); color: var(--page-bg); padding: 11px 18px; border-radius: 999px; font-size: 14px; z-index: 80; opacity: 0; transition: all .35s var(--ease); pointer-events: none; max-width: 80vw; }
 .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+/* ---- 主界面浮动 Live2D 角色 ---- */
+.live2d-widget { position: fixed; right: 18px; bottom: 96px; width: 150px; height: 198px; z-index: 35; cursor: grab; user-select: none; filter: drop-shadow(0 14px 24px rgba(0,0,0,.22)); }
+.live2d-widget:active { cursor: grabbing; }
+.live2d-widget canvas { width: 100%; height: 100%; display: block; pointer-events: none; }
+.live2d-widget-close { position: absolute; top: -8px; right: -8px; width: 24px; height: 24px; border-radius: 50%; border: none; background: color-mix(in srgb, var(--text) 88%, transparent); color: var(--page-bg); font-size: 12px; line-height: 1; cursor: pointer; z-index: 2; display: grid; place-items: center; opacity: 0; transition: opacity .2s var(--ease); }
+.live2d-widget:hover .live2d-widget-close { opacity: 1; }
+.live2d-widget-name { position: absolute; bottom: 2px; left: 50%; transform: translateX(-50%); font-size: 11.5px; font-weight: 700; color: var(--text); background: color-mix(in srgb, var(--surface) 80%, transparent); padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border); white-space: nowrap; }
+@media (max-width: 720px) {
+  .live2d-widget { right: 8px; bottom: 104px; width: 116px; height: 154px; }
+}
 
 /* 机器人 SVG 动画 */
 .bot-svg { width: 100%; height: 100%; overflow: visible; }

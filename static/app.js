@@ -116,13 +116,13 @@ let _2048KeyHandler = null;
 $("#collapseSidebarBtn").addEventListener("click", () => document.body.classList.add("sidebar-collapsed"));
 $("#expandCalBtn").addEventListener("click", () => document.body.classList.remove("sidebar-collapsed"));
 $("#mobileMenuBtn").addEventListener("click", () => $("#sidebar").classList.toggle("open"));
-$("#companionBtn").addEventListener("click", () => { $("#companionDrawer").hidden = false; renderStage(); });
-$("#closeCompanionBtn").addEventListener("click", () => ($("#companionDrawer").hidden = true));
+$("#companionBtn").addEventListener("click", () => { $("#companionDrawer").hidden = false; renderStage(); Live2D.onDrawerOpen(); });
+$("#closeCompanionBtn").addEventListener("click", () => { $("#companionDrawer").hidden = true; Live2D.onDrawerClose(); });
 $("#gamesBtn").addEventListener("click", () => { $("#gamesOverlay").hidden = false; switchGame("gomoku"); });
 $("#closeGamesBtn").addEventListener("click", () => ($("#gamesOverlay").hidden = true));
 $("#settingsBtn").addEventListener("click", () => { loadSettingsUI(); $("#settingsModal").hidden = false; });
 $("#closeSettingsBtn").addEventListener("click", () => ($("#settingsModal").hidden = true));
-$$(".drawer-backdrop").forEach(el => el.addEventListener("click", e => { if (e.target === el) el.hidden = true; }));
+$$(".drawer-backdrop").forEach(el => el.addEventListener("click", e => { if (e.target === el) { el.hidden = true; if (el.id === "companionDrawer") Live2D.onDrawerClose(); } }));
 $("#todayChip").textContent = fmtCN(new Date());
 
 /* ============================================================
@@ -517,6 +517,160 @@ $("#regenerateComments").addEventListener("click", async () => {
 /* ============================================================
  * 机器人形象库
  * ============================================================ */
+/* ============================================================
+ * Live2D 动漫角色（抽屉大舞台 + 主界面浮动角色）
+ * 依赖 static/live2d/live2d.bundle.js（构建产物）与 core 脚本。
+ * WebGL 不可用或加载失败时静默降级，不影响其他功能。
+ * ============================================================ */
+const Live2D = {
+  supported: false,
+  drawer: null,           // Live2DStage 实例（抽屉大舞台）
+  widget: null,           // Live2DStage 实例（主界面浮动角色）
+  activeBotId: "nuan",
+  modelFor: { nuan: "Hiyori", logic: "Ren", nova: "Mao", sassy: "Natori" },
+  _talkingCount: {},
+  _loaded: false,
+  _ready: false,
+
+  testWebGL() {
+    try {
+      const c = document.createElement("canvas");
+      return !!(c.getContext("webgl2") || c.getContext("webgl"));
+    } catch {
+      return false;
+    }
+  },
+
+  async init() {
+    this.supported = !!window.Live2DStage && !!$("#live2dStageCanvas") && !!$("#live2dWidgetCanvas") && this.testWebGL();
+    if (!this.supported) return;
+    try {
+      this.drawer = new window.Live2DStage();
+      await this.drawer.init($("#live2dStageCanvas"), { shaderBasePath: "/static/live2d/shaders/" });
+      this.widget = new window.Live2DStage();
+      await this.widget.init($("#live2dWidgetCanvas"), { shaderBasePath: "/static/live2d/shaders/" });
+      this.showWidget(localStorage.getItem("live2d_widget_hidden") !== "1");
+      this.initWidgetDrag();
+      $("#live2dWidgetClose").addEventListener("click", (e) => {
+        e.stopPropagation();
+        localStorage.setItem("live2d_widget_hidden", "1");
+        this.showWidget(false);
+      });
+      this._ready = true;
+      await this.setActiveBot(this.activeBotId);
+    } catch (e) {
+      console.warn("Live2D 初始化失败：", e);
+      this.supported = false;
+    }
+  },
+
+  modelUrl(botId) {
+    const m = this.modelFor[botId] || "Hiyori";
+    return { base: `/static/live2d/models/${m}/`, url: `/static/live2d/models/${m}/${m}.model3.json` };
+  },
+
+  async setActiveBot(botId) {
+    if (!this.supported || !this._ready) return;
+    if (this.activeBotId === botId && this._loaded) return; // 相同不重复加载
+    this.activeBotId = botId;
+    const { base, url } = this.modelUrl(botId);
+    this._loaded = true;
+    const name = `${(bots[botId] || {}).emoji || ""} ${(bots[botId] || {}).name || ""}`;
+    $("#live2dWidgetName").textContent = name;
+    await Promise.allSettled([
+      this.drawer ? this.drawer.loadModel(url, base) : Promise.resolve(),
+      this.widget ? this.widget.loadModel(url, base) : Promise.resolve(),
+    ]);
+  },
+
+  setTalking(on, botId) {
+    if (!this.supported) return;
+    if (on) this._talkingCount[botId] = (this._talkingCount[botId] || 0) + 1;
+    else this._talkingCount[botId] = Math.max(0, (this._talkingCount[botId] || 0) - 1);
+    const any = Object.values(this._talkingCount).some(Boolean);
+    if (this.drawer) this.drawer.setTalking(any);
+    if (this.widget) this.widget.setTalking(any);
+  },
+
+  stopTalkingAll() {
+    this._talkingCount = {};
+    if (this.drawer) this.drawer.setTalking(false);
+    if (this.widget) this.widget.setTalking(false);
+  },
+
+  onDrawerOpen() {
+    if (!this.supported) return;
+    if (this.widget) this.widget.pause();
+    if (this.drawer) this.drawer.resume();
+    renderStage();
+  },
+  onDrawerClose() {
+    if (!this.supported) return;
+    if (this.drawer) this.drawer.pause();
+    if (this.widget) this.widget.resume();
+  },
+  onVisibility(hidden) {
+    if (!this.supported) return;
+    if (hidden) {
+      if (this.drawer) this.drawer.pause();
+      if (this.widget) this.widget.pause();
+    } else if (!$("#companionDrawer").hidden) {
+      if (this.drawer) this.drawer.resume();
+    } else {
+      if (this.widget) this.widget.resume();
+    }
+  },
+
+  showWidget(show) {
+    $("#live2dWidget").hidden = !show;
+    if (show) { if (this.widget) this.widget.resume(); }
+    else { if (this.widget) this.widget.pause(); }
+  },
+
+  // 浮动角色：拖拽移动 / 视线跟随 / 点击触发动作
+  initWidgetDrag() {
+    const el = $("#live2dWidget");
+    const canvas = $("#live2dWidgetCanvas");
+    let dragging = false, moved = false, sx = 0, sy = 0, ox = 0, oy = 0, t0 = 0;
+
+    canvas.addEventListener("pointermove", (e) => {
+      if (!this.widget) return;
+      if (dragging) {
+        const dx = e.clientX - sx, dy = e.clientY - sy;
+        if (Math.abs(dx) > 6 || Math.abs(dy) > 6) moved = true;
+        if (moved) {
+          el.style.left = (ox + dx) + "px";
+          el.style.top = (oy + dy) + "px";
+          el.style.right = "auto";
+        }
+      } else {
+        const r = canvas.getBoundingClientRect();
+        this.widget.setPointer(e.clientX - r.left, e.clientY - r.top);
+      }
+    });
+    canvas.addEventListener("pointerdown", (e) => {
+      dragging = true; moved = false; t0 = performance.now();
+      sx = e.clientX; sy = e.clientY;
+      const r = el.getBoundingClientRect();
+      ox = r.left; oy = r.top;
+      el.setPointerCapture && el.setPointerCapture(e.pointerId);
+    });
+    canvas.addEventListener("pointerup", (e) => {
+      dragging = false;
+      const dt = performance.now() - t0;
+      if (!moved && dt < 500 && this.widget) {
+        const r = canvas.getBoundingClientRect();
+        this.widget.onTap(e.clientX - r.left, e.clientY - r.top); // 点头/身体触发表情或动作
+      }
+    });
+    canvas.addEventListener("pointercancel", () => { dragging = false; });
+  },
+
+  bindVisibility() {
+    document.addEventListener("visibilitychange", () => this.onVisibility(document.hidden));
+  },
+};
+
 function avatarSVG(id, bot = {}) {
   const c = bot.color || "#7c3aed";
   const c2 = bot.color2 || "#38bdf8";
@@ -584,13 +738,18 @@ function renderBotGallery() {
 }
 
 function renderStage() {
-  const el = $("#botStage");
+  const el = $("#stageCaptions");
+  if (!el) return;
   const list = [...selectedBots].map(id => bots[id]).filter(Boolean);
-  if (!list.length) { el.innerHTML = '<div class="stage-empty">点上面的形象，让伙伴出现吧</div>'; return; }
+  if (!list.length) { el.innerHTML = ""; return; }
   el.innerHTML = list.map(b => {
-    const av = avatarMap[b.id] || DEFAULT_AVATARS[b.id] || "robot";
-    return `<div class="stage-bot" data-bot="${b.id}">
-      <div class="bot-avatar-lg">${avatarSVG(av, b)}</div>
+    const active = Live2D.activeBotId === b.id;
+    // WebGL 不可用时回退到原 SVG 形象
+    const avatarBlock = Live2D.supported
+      ? ""
+      : `<div class="bot-avatar-lg">${avatarSVG(avatarMap[b.id] || DEFAULT_AVATARS[b.id] || "robot", b)}</div>`;
+    return `<div class="stage-bot ${active ? "is-active" : ""}" data-bot="${b.id}">
+      ${avatarBlock}
       <div class="bot-name-lg">${b.emoji} ${esc(b.name)}</div>
       <div class="typing-bubble" data-bubble="${b.id}"><span class="typing-dots" hidden><span></span><span></span><span></span></span><span class="bubble-text">你好呀～</span></div>
     </div>`;
@@ -606,6 +765,8 @@ function toggleBot(id) {
   }
   renderBotGallery();
   renderStage();
+  // 点击画廊项 = 设为舞台主角
+  if (selectedBots.has(id)) Live2D.setActiveBot(id);
 }
 
 function openAvatarPicker(botId) {
@@ -673,6 +834,9 @@ function startTyping(botId) {
   bubble.querySelector(".typing-dots").hidden = false;
   bubble.querySelector(".bubble-text").textContent = "";
   bubble.closest(".stage-bot").classList.add("speaking");
+  // Live2D：谁开始说话，谁成为舞台主角并开始张嘴
+  Live2D.setActiveBot(botId);
+  Live2D.setTalking(true, botId);
 }
 
 async function streamSSE(url, body, handlers, signal) {
@@ -735,6 +899,7 @@ async function sendChat() {
       stageBot?.classList.remove("speaking");
       const dots = $(`[data-bubble="${botId}"] .typing-dots`);
       if (dots) dots.hidden = true;
+      Live2D.setTalking(false, botId); // 流结束闭嘴
     }
   });
   await Promise.all(tasks);
@@ -764,6 +929,9 @@ async function startInterbot() {
           if (dots) dots.hidden = true;
           bubble.textContent += d.text || "";
         }
+        // Live2D：群聊轮到谁说话，主角切到谁并张嘴
+        if (d.bot && d.bot !== Live2D.activeBotId) Live2D.setActiveBot(d.bot);
+        Live2D.setTalking(true, d.bot);
       },
       turn_end: d => addMessage("assistant", d.text, bots[d.bot]),
       error: d => addGroupNote(`⚠️ ${d.message}`),
@@ -777,6 +945,7 @@ async function startInterbot() {
       const dots = $(`[data-bubble="${id}"] .typing-dots`);
       if (dots) dots.hidden = true;
     });
+    Live2D.stopTalkingAll(); // 群聊结束全部闭嘴
     chatAbort = null;
     $("#stopChatBtn").hidden = true;
     $("#interbotBtn").disabled = false;
@@ -789,6 +958,7 @@ function stopChat() {
   $("#stopChatBtn").hidden = true;
   $("#interbotBtn").disabled = false;
   $("#sendChatBtn").disabled = false;
+  Live2D.stopTalkingAll(); // 立即闭嘴
 }
 
 $("#sendChatBtn").addEventListener("click", sendChat);
@@ -797,6 +967,7 @@ $("#interbotBtn").addEventListener("click", startInterbot);
 $("#stopChatBtn").addEventListener("click", stopChat);
 $("#clearChatBtn").addEventListener("click", () => {
   $("#chatLog").innerHTML = "";
+  Live2D.stopTalkingAll();
   [...selectedBots].forEach(id => setBubbleText(id, "你好呀～"));
 });
 
@@ -1215,6 +1386,9 @@ async function boot() {
     toast(`加载失败：${err.message}`);
   }
   loadMusic();
+  // 初始化 Live2D 动漫角色（异步、不阻塞；失败自动降级）
+  Live2D.bindVisibility();
+  Live2D.init().catch(() => {});
 }
 
 boot();

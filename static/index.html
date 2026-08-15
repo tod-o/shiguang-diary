@@ -137,7 +137,12 @@
         <button class="icon-btn" id="closeCompanionBtn">✕</button>
       </div>
       <div class="bot-gallery" id="botGallery"></div>
-      <div class="stage" id="botStage"></div>
+      <div class="stage" id="botStage">
+        <div class="live2d-stage">
+          <canvas id="live2dStageCanvas"></canvas>
+        </div>
+        <div id="stageCaptions"></div>
+      </div>
       <div class="chat-log" id="chatLog"></div>
       <div class="chat-inputbar">
         <input id="chatInput" placeholder="说点什么，回车发送…">
@@ -235,7 +240,16 @@
     </div>
   </div>
 
+  <!-- 主界面浮动 Live2D 角色 -->
+  <div class="live2d-widget" id="live2dWidget" hidden>
+    <button class="live2d-widget-close" id="live2dWidgetClose" title="隐藏角色">✕</button>
+    <canvas id="live2dWidgetCanvas"></canvas>
+    <div class="live2d-widget-name" id="live2dWidgetName"></div>
+  </div>
+
   <div class="toast" id="toast"></div>
+  <script src="/static/live2d/core/live2dcubismcore.min.js"></script>
+  <script src="/static/live2d/live2d.bundle.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

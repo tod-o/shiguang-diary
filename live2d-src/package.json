@@ -1,0 +1,14 @@
+{
+  "name": "live2d-stage",
+  "version": "1.0.0",
+  "private": true,
+  "description": "拾光日记 Live2D 集成构建源码。运行 npm run build 将 Live2D 引擎与集成代码打包为 static/live2d/live2d.bundle.js（运行时零构建）。",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3"
+  }
+}

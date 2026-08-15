@@ -552,7 +552,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-cache")
+        # Live2D 构建产物（模型约 15MB）几乎不变，给长缓存减少重复读盘/重传；
+        # 重新执行 live2d-src 的 npm run build 后，浏览器需要硬刷新才能看到新内容。
+        cache = "public, max-age=86400" if rel.startswith("live2d/") else "no-cache"
+        self.send_header("Cache-Control", cache)
         self.end_headers()
         self.wfile.write(body)
 
