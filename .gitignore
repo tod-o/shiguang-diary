@@ -3,3 +3,5 @@ __pycache__/
 data/
 .DS_Store
 live2d-src/node_modules/
+build/
+dist/

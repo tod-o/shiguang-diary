@@ -8,14 +8,17 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import mimetypes
 import os
 import re
 import sqlite3
+import sys
 import threading
 import time
 import uuid
+import webbrowser
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -23,10 +26,18 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import requests
 
+# 是否 PyInstaller 打包运行
+FROZEN = bool(getattr(sys, "frozen", False))
 
-ROOT = Path(__file__).resolve().parent
-STATIC_DIR = ROOT / "static"
-DATA_DIR = ROOT / "data"
+if FROZEN:
+    # 打包后：静态资源在解压目录，数据目录放在 exe 旁边（方便用户找到/备份）
+    STATIC_DIR = Path(sys._MEIPASS) / "static"
+    DATA_DIR = Path(sys.executable).resolve().parent / "data"
+else:
+    ROOT = Path(__file__).resolve().parent
+    STATIC_DIR = ROOT / "static"
+    DATA_DIR = ROOT / "data"
+
 DB_PATH = DATA_DIR / "diary.db"
 SETTINGS_PATH = DATA_DIR / "settings.json"
 CALENDAR_CACHE_PATH = DATA_DIR / "calendar_cache.json"
@@ -37,7 +48,8 @@ PORT = int(os.environ.get("PORT", "8765"))
 
 DEFAULT_BASE_URL = "https://api.deepseek.com"
 DEFAULT_MODEL = "deepseek-chat"
-DEFAULT_MUSIC_FOLDER = r"C:\Users\Administrator\Music"
+# 默认音乐文件夹跟随当前用户，不写死开发者路径
+DEFAULT_MUSIC_FOLDER = str(Path.home() / "Music")
 
 
 def ensure_dirs() -> None:
@@ -913,11 +925,25 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="拾光日记")
+    parser.add_argument("--no-browser", action="store_true", help="启动后不自动打开浏览器")
+    args, _ = parser.parse_known_args()
+
     ensure_dirs()
     init_db()
-    server = ThreadingHTTPServer((HOST, PORT), Handler)
-    print(f"日记本已启动：http://{HOST}:{PORT}")
+    url = f"http://{HOST}:{PORT}"
+    try:
+        server = ThreadingHTTPServer((HOST, PORT), Handler)
+    except OSError:
+        # 端口被占：可能是应用已在运行，直接打开浏览器即可
+        print(f"端口 {PORT} 已被占用，可能应用已在运行，直接打开浏览器。")
+        if not args.no_browser:
+            webbrowser.open(url)
+        return
+    print(f"拾光日记已启动：{url}")
     print("按 Ctrl+C 退出")
+    if not args.no_browser:
+        webbrowser.open(url)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
