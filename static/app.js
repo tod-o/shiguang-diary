@@ -106,7 +106,6 @@ let bots = {};
 let selectedBots = new Set(["nuan"]);
 let avatarMap = {};
 let chatAbort = null;
-let chatHistory = [];   // AI 记忆：从后端加载的聊天记录
 let currentCommentsId = null;
 let currentGame = "gomoku";
 let _2048KeyHandler = null;
@@ -215,7 +214,6 @@ async function renderDayExtra(dateStr) {
   if (!info) {
     try { const d = await api(`/api/calendar/day?date=${dateStr}`); info = d.day; calendarMonth.set(dateStr, info); } catch { info = null; }
   }
-  const parts = dateStr.split("-").map(Number);
   let html = `<div><strong>${dateStr}</strong> · ${info?.lunar?.cnMonth || ""}${info?.lunar?.cnDay || ""}`;
   if (info?.lunar?.zodiac) html += ` · 属${info.lunar.zodiac}`;
   if (info?.astro) html += ` · ${info.astro}`;
@@ -224,14 +222,6 @@ async function renderDayExtra(dateStr) {
   if (info?.jieqi) html += `<div>🌾 节气：${esc(info.jieqi)}</div>`;
   if (info?.yi) html += `<div class="muted">宜：${esc(info.yi)}</div>`;
   if (info?.ji) html += `<div class="muted">忌：${esc(info.ji)}</div>`;
-  try {
-    const h = await api(`/api/calendar/history?month=${parts[1]}&day=${parts[2]}`);
-    if ((h.events || []).length) {
-      html += `<div class="history"><strong>历史上的今天</strong>`;
-      h.events.slice(0, 4).forEach(ev => { html += `<div class="history-item">${ev.year} · ${esc(ev.title)}</div>`; });
-      html += "</div>";
-    }
-  } catch {}
   box.innerHTML = html || '<span class="muted">暂无联网信息</span>';
 }
 
@@ -862,60 +852,6 @@ function addGroupNote(text) {
   log.scrollTop = log.scrollHeight;
 }
 
-/* ============================================================
- * 聊天记忆（AI 记得以前聊过什么）
- * ============================================================ */
-/** 追加一条消息到后端并缓存到 chatHistory */
-async function persistChat(msg) {
-  chatHistory.push(msg);
-  try {
-    await api("/api/chat/messages", { method: "POST", body: { message: msg } });
-  } catch { /* 记忆保存失败不阻塞聊天 */ }
-}
-
-/** 从后端加载历史聊天记录并渲染 */
-async function loadChatHistory() {
-  try {
-    const data = await api("/api/chat/history");
-    chatHistory = data.messages || [];
-    const log = $("#chatLog");
-    if (log) log.innerHTML = "";
-    for (const m of chatHistory) {
-      const text = m.text || "";
-      if (m.role === "note") {
-        addGroupNote(text);
-      } else if (m.role === "assistant") {
-        const bot = bots[m.bot] || bots.nuan;
-        addMessage("assistant", text, bot, true, m.ts);
-      } else {
-        addMessage("user", text, null, true, m.ts);
-      }
-    }
-  } catch { /* 无历史也不报错 */ }
-}
-
-/** 从历史里取最近若干条，构造成给 AI 的上下文消息 */
-function buildChatContext(max = 20) {
-  const out = [];
-  let chars = 0;
-  for (let i = chatHistory.length - 1; i >= 0 && out.length < max; i--) {
-    const m = chatHistory[i];
-    const text = (m.text || "").trim();
-    if (!text) continue;
-    if (m.role === "note") continue; // 系统提示不算对话内容
-    let content;
-    if (m.role === "user") content = text;
-    else if (m.role === "assistant") {
-      const botName = (bots[m.bot] || {}).name || "伙伴";
-      content = `${botName}：${text}`;
-    } else continue;
-    chars += content.length;
-    if (chars > 6000) break; // 控制上下文长度
-    out.unshift({ role: m.role === "assistant" ? "assistant" : "user", content });
-  }
-  return out;
-}
-
 function setBubbleText(botId, text) {
   const bubble = $(`[data-bubble="${botId}"]`);
   if (!bubble) return;
@@ -969,12 +905,11 @@ async function sendChat() {
   if (!selectedBots.size) { toast("先选择至少一个伙伴"); return; }
   input.value = "";
   addMessage("user", text);
-  // 先基于历史构建上下文（不含当前消息），再持久化，避免当前消息重复
-  const context = [...buildChatContext(), { role: "user", content: text }];
-  persistChat({ role: "user", text, ts: new Date().toISOString() }); // 记住用户的话
   chatAbort = new AbortController();
   $("#stopChatBtn").hidden = false;
   $("#sendChatBtn").disabled = true;
+  // 聊天为临时对话：只发当前消息，不保存、不记忆
+  const messages = [{ role: "user", content: text }];
   const tasks = [...selectedBots].map(async botId => {
     const bot = bots[botId];
     startTyping(botId);
@@ -982,7 +917,7 @@ async function sendChat() {
     const bubbleText = div.querySelector(".bubble");
     let acc = "";
     try {
-      await streamSSE("/api/chat/stream", { bot: botId, messages: context }, {
+      await streamSSE("/api/chat/stream", { bot: botId, messages }, {
         token: d => {
           acc += d.text || "";
           setBubbleText(botId, acc);
@@ -999,7 +934,6 @@ async function sendChat() {
       const dots = $(`[data-bubble="${botId}"] .typing-dots`);
       if (dots) dots.hidden = true;
       Live2D.setTalking(false, botId); // 流结束闭嘴
-      if (acc.trim()) persistChat({ role: "assistant", bot: botId, text: acc, ts: new Date().toISOString() }); // 记住机器人的回复
     }
   });
   await Promise.all(tasks);
@@ -1020,10 +954,9 @@ async function startInterbot() {
   const botIds = [...selectedBots];
   const note = `🤝 ${botIds.map(id => bots[id].name).join("、")} 开始群聊：${topic}`;
   addGroupNote(note);
-  persistChat({ role: "note", text: note, ts: new Date().toISOString() }); // 记住群聊开始
   botIds.forEach(startTyping);
   try {
-    await streamSSE("/api/bots/dialogue/stream", { bots: botIds, topic, turns: 8, history: chatHistory.slice(-20) }, {
+    await streamSSE("/api/bots/dialogue/stream", { bots: botIds, topic, turns: 8 }, {
       token: d => {
         const bubble = $(`[data-bubble="${d.bot}"] .bubble-text`);
         if (bubble) {
@@ -1035,15 +968,10 @@ async function startInterbot() {
         if (d.bot && d.bot !== Live2D.activeBotId) Live2D.setActiveBot(d.bot);
         Live2D.setTalking(true, d.bot);
       },
-      turn_end: d => {
-        addMessage("assistant", d.text, bots[d.bot]);
-        if ((d.text || "").trim()) persistChat({ role: "assistant", bot: d.bot, text: d.text, ts: new Date().toISOString() });
-      },
+      turn_end: d => addMessage("assistant", d.text, bots[d.bot]),
       error: d => addGroupNote(`⚠️ ${d.message}`),
     }, chatAbort.signal);
-    const endNote = "群聊结束。你也可以插话，和它们继续聊。";
-    addGroupNote(endNote);
-    persistChat({ role: "note", text: endNote, ts: new Date().toISOString() });
+    addGroupNote("群聊结束。你也可以插话，和它们继续聊。");
   } catch (err) {
     if (err.name !== "AbortError") addGroupNote(`⚠️ ${err.message}`);
   } finally {
@@ -1072,13 +1000,10 @@ $("#sendChatBtn").addEventListener("click", sendChat);
 $("#chatInput").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendChat(); } });
 $("#interbotBtn").addEventListener("click", startInterbot);
 $("#stopChatBtn").addEventListener("click", stopChat);
-$("#clearChatBtn").addEventListener("click", async () => {
+$("#clearChatBtn").addEventListener("click", () => {
   $("#chatLog").innerHTML = "";
   Live2D.stopTalkingAll();
   [...selectedBots].forEach(id => setBubbleText(id, "你好呀～"));
-  chatHistory = [];
-  try { await api("/api/chat/history", { method: "DELETE" }); } catch {} // 清空 AI 记忆
-  toast("已清空聊天与记忆");
 });
 
 /* ============================================================
@@ -1438,9 +1363,15 @@ async function loadSettingsUI() {
     $("#temperatureValue").textContent = data.temperature ?? 0.8;
     $("#settingsApiKey").placeholder = data.has_api_key ? "已保存（输入新值可覆盖）" : "sk-...";
     $("#settingsMusicFolder").value = data.music_folder || "";
-    $("#settingsDataFolder").value = data.data_folder || "程序目录/data/";
+    $("#settingsDataFolder").value = (data.data_folder && data.data_folder !== "程序目录/data/") ? data.data_folder : "";
     $("#settingsCommentsEnabled").checked = data.comments_enabled !== false;
     $("#commentsToggle").checked = data.comments_enabled !== false;
+    // 清晰展示日记当前保存位置
+    const pathEl = $("#settingsDataPath");
+    if (pathEl) pathEl.innerHTML = `<span class="muted">文件夹：</span>${esc(data.data_folder || "程序目录 data/")}<br><span class="muted">数据库文件：</span>${esc(data.diary_db_path || "")}`;
+    // 日记编辑器底部的保存位置提示
+    const locEl = $("#saveLocation");
+    if (locEl && data.diary_db_path) locEl.textContent = `💾 日记保存在 ${data.diary_db_path}`;
   } catch {}
 }
 
@@ -1458,6 +1389,11 @@ async function saveSettings(extra = {}, toastMsg = true) {
   if (key) body.api_key = key;
   try {
     settingsState = await api("/api/settings", { method: "POST", body });
+    // 保存后刷新「日记保存位置」显示
+    const pathEl = $("#settingsDataPath");
+    if (pathEl && settingsState.diary_db_path) {
+      pathEl.innerHTML = `<span class="muted">文件夹：</span>${esc(settingsState.data_folder || "程序目录 data/")}<br><span class="muted">数据库文件：</span>${esc(settingsState.diary_db_path)}`;
+    }
     if (toastMsg) toast("设置已保存");
   } catch (err) {
     toast(err.message);
@@ -1497,8 +1433,6 @@ async function boot() {
   }
   loadMusic();
   updateCompanionHead(); // 召唤按钮显示主角头部形象
-  // 加载 AI 记忆（历史聊天记录），依赖 bots 已加载
-  loadChatHistory().catch(() => {});
   // 初始化 Live2D 动漫角色（异步、不阻塞；失败自动降级）
   Live2D.bindVisibility();
   Live2D.init().catch(() => {});

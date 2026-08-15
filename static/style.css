@@ -195,6 +195,7 @@ body.sidebar-collapsed .expand-cal-btn { display: grid; place-items: center; }
 .editor-actions { display: flex; align-items: center; gap: 11px; }
 .word-count, .save-state { color: var(--muted); font-size: 12.5px; }
 .save-state { min-width: 72px; text-align: right; }
+.save-location { color: var(--muted); font-size: 11px; opacity: .8; padding: 0 20px 10px; font-family: var(--mono); word-break: break-all; }
 
 .icon-btn, .text-btn, .ghost-btn, .primary-btn, .secondary-btn { border: 1px solid var(--border); background: var(--surface-2); color: var(--text); border-radius: 10px; padding: 8px 12px; font-size: 13px; cursor: pointer; transition: all .2s var(--ease); }
 .icon-btn { width: 34px; height: 34px; padding: 0; font-size: 17px; }
@@ -368,6 +369,7 @@ body.sidebar-collapsed .expand-cal-btn { display: grid; place-items: center; }
 .field-inline { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; font-weight: 600; }
 .field input[type="text"], .field input[type="password"] { border: 1px solid var(--border); background: var(--surface-2); color: var(--text); border-radius: 10px; padding: 11px 13px; font-size: 14px; outline: none; }
 .field input[type="range"] { accent-color: var(--accent); }
+.data-path-box { border: 1px dashed var(--border); background: var(--surface-2); border-radius: 10px; padding: 10px 12px; font-family: var(--mono); font-size: 12.5px; color: var(--text); word-break: break-all; }
 .modal-actions { display: flex; align-items: center; gap: 12px; margin-top: 4px; }
 .modal-actions .primary-btn { margin-left: auto; }
 .switch { position: relative; display: inline-block; width: 42px; height: 24px; }
