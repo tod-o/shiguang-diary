@@ -158,6 +158,10 @@ body.sidebar-collapsed .expand-cal-btn { display: grid; place-items: center; }
 
 .pill-btn { border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 999px; padding: 9px 15px; font-size: 13px; cursor: pointer; transition: all .2s var(--ease); }
 .pill-btn:hover { border-color: var(--accent); color: var(--accent); transform: translateY(-1px); }
+/* 召唤机器人按钮：用机器人头部形象代替默认图标 */
+.companion-btn { display: inline-flex; align-items: center; gap: 5px; }
+.companion-btn .companion-head { width: 20px; height: 20px; display: inline-block; }
+.companion-head svg { width: 100%; height: 100%; display: block; }
 
 .view { display: block; animation: pageIn .45s var(--ease); }
 @keyframes pageIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }

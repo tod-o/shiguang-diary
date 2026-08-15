@@ -59,6 +59,16 @@ DIARY_SCHEMA = """
             )
             """
 
+CHAT_SCHEMA = """
+            CREATE TABLE IF NOT EXISTS chat_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts TEXT NOT NULL,
+                role TEXT NOT NULL,
+                bot TEXT DEFAULT '',
+                text TEXT NOT NULL
+            )
+            """
+
 
 def current_db_path(settings: dict | None = None) -> Path:
     settings = settings if settings is not None else load_settings()
@@ -85,6 +95,7 @@ def init_db() -> None:
     with db() as conn:
         conn.execute(DIARY_SCHEMA)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_diary_date ON diary(date)")
+        conn.execute(CHAT_SCHEMA)
 
 
 def migrate_diary(old_folder: str, new_folder: str) -> None:
@@ -487,6 +498,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_music_stream(query)
         if path == "/api/export":
             return self.api_export()
+        if path == "/api/chat/history":
+            return self.api_chat_history()
         if path == "/api/health":
             return self.send_json({"ok": True})
         return self.send_json({"error": "not found"}, 404)
@@ -507,6 +520,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_chat_stream(body)
         if path == "/api/bots/dialogue/stream":
             return self.api_dialogue_stream(body)
+        if path == "/api/chat/messages":
+            return self.api_chat_append(body)
         if path == "/api/import":
             return self.api_import(body)
         if path == "/api/chat/test":
@@ -523,6 +538,8 @@ class Handler(BaseHTTPRequestHandler):
         path = unquote(urlparse(self.path).path)
         if path.startswith("/api/diary/"):
             return self.api_delete_diary(path.split("/")[-1])
+        if path == "/api/chat/history":
+            return self.api_chat_clear()
         return self.send_json({"error": "not found"}, 404)
 
     def do_OPTIONS(self) -> None:
@@ -852,6 +869,44 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             self.send_json({"ok": False, "error": str(exc)}, 200)
 
+    # ---------- 聊天历史（AI 记忆） ----------
+    def api_chat_history(self) -> None:
+        """获取保存的全部聊天记录（按时间正序）。"""
+        with db() as conn:
+            rows = conn.execute(
+                "SELECT id, ts, role, bot, text FROM chat_messages ORDER BY id ASC"
+            ).fetchall()
+        self.send_json({"messages": [dict(r) for r in rows]})
+
+    def api_chat_append(self, body: dict) -> None:
+        """追加一条或多条聊天消息。body: {"message": {...}} 或 {"messages": [...]}"""
+        items = body.get("messages") if isinstance(body.get("messages"), list) else []
+        single = body.get("message") if isinstance(body.get("message"), dict) else None
+        if single:
+            items.append(single)
+        if not items:
+            return self.send_json({"error": "缺少消息"}, 400)
+        inserted = 0
+        with db() as conn:
+            for m in items:
+                role = str(m.get("role") or "user")
+                if role not in ("user", "assistant", "note"):
+                    continue
+                text = str(m.get("text") or "")
+                if not text.strip():
+                    continue
+                conn.execute(
+                    "INSERT INTO chat_messages (ts, role, bot, text) VALUES (?,?,?,?)",
+                    (m.get("ts") or now_iso(), role, str(m.get("bot") or ""), text),
+                )
+                inserted += 1
+        self.send_json({"ok": True, "inserted": inserted})
+
+    def api_chat_clear(self) -> None:
+        with db() as conn:
+            conn.execute("DELETE FROM chat_messages")
+        self.send_json({"ok": True})
+
     # ---------- chat ----------
     def _stream_chat(self, bot_id: str, messages: list[dict], temperature: float) -> None:
         settings = load_settings()
@@ -893,11 +948,30 @@ class Handler(BaseHTTPRequestHandler):
         self.send_sse_headers()
         try:
             self.sse("start", {"bots": bot_ids, "turns": turns})
+            # 可选的过往对话记忆（AI 记得以前聊过什么）
+            past = body.get("history") or []
+            past_lines: list[str] = []
+            for m in past:
+                role = m.get("role")
+                text = (m.get("text") or m.get("content") or "").strip()
+                if not text:
+                    continue
+                if role == "user":
+                    past_lines.append(f"主人说：{text}")
+                elif role == "assistant":
+                    bot_name = BOTS.get(m.get("bot"), {}).get("name", "伙伴")
+                    past_lines.append(f"{bot_name}说：{text}")
+            past_hint = (
+                ("\n你们之前和主人聊过这些：\n" + "\n".join(past_lines[-20:]) + "\n请延续这些话题，自然地继续。\n")
+                if past_lines
+                else ""
+            )
             history: list[dict] = [
                 {
                     "role": "user",
                     "content": (
-                        "这是一场多个机器人之间的群聊。请围绕话题开始："
+                        "这是一场多个机器人之间的群聊。"
+                        f"{past_hint}请围绕话题开始："
                         f"“{topic}”。每位参与者都用中文，轮流发言，保持自然、"
                         "有趣、像真正的朋友聊天。"
                     ),
