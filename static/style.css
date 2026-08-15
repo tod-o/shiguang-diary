@@ -233,14 +233,26 @@ body.sidebar-collapsed .expand-cal-btn { display: grid; place-items: center; }
 .search-result .res-title { flex: 1; font-weight: 600; font-size: 14px; }
 .search-result .res-preview { color: var(--muted); font-size: 12.5px; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* 抽屉 & 全屏 */
-.drawer-backdrop { position: fixed; inset: 0; background: rgba(20,20,30,.38); backdrop-filter: blur(5px); z-index: 50; animation: fadeIn .25s var(--ease); }
-.drawer-backdrop[hidden] { display: none; }
-@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
-.drawer { position: absolute; top: 0; right: 0; height: 100%; width: min(430px, 96vw); background: color-mix(in srgb, var(--surface) 90%, transparent); border-left: 1px solid var(--border); box-shadow: -20px 0 60px rgba(0,0,0,.14); display: flex; flex-direction: column; animation: slideIn .35s var(--ease); backdrop-filter: blur(22px); }
-@keyframes slideIn { from { transform: translateX(100%); } to { transform: none; } }
-.drawer-head { display: flex; align-items: center; justify-content: space-between; padding: 18px 20px; border-bottom: 1px solid var(--border); }
-.drawer-head h2 { margin: 0; font-size: 18px; }
+/* 伙伴聊天：全屏独立界面（左舞台 · 右聊天） */
+.companion-view { z-index: 55; }
+.companion-view[hidden] { display: none; }
+.companion-head { padding: 14px 22px; border-bottom: 1px solid var(--border); }
+.companion-head h2 { margin: 0; font-size: 18px; }
+.companion-body { flex: 1; display: flex; min-height: 0; }
+.companion-left { width: 45%; max-width: 620px; min-width: 330px; display: flex; flex-direction: column; border-right: 1px solid var(--border); background: color-mix(in srgb, var(--surface-2) 14%, transparent); }
+.companion-left .bot-gallery { flex-shrink: 0; }
+.companion-left .stage { flex: 1; min-height: 0; border-top: none; }
+.companion-left .live2d-stage { height: auto; flex: 1; min-height: 240px; }
+.companion-left .live2d-stage::before { inset: 8px 14% 2px; }
+.companion-right { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.companion-right .chat-log { flex: 1; }
+.companion-right .chat-inputbar { border-top: 1px solid var(--border); }
+@media (max-width: 760px) {
+  .companion-body { flex-direction: column; }
+  .companion-left { width: 100%; max-width: none; min-width: 0; border-right: none; border-bottom: 1px solid var(--border); }
+  .companion-left .live2d-stage { min-height: 200px; max-height: 300px; }
+  .companion-right { min-height: 0; }
+}
 
 .bot-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 10px; padding: 16px 18px 8px; }
 .bot-gallery-item { display: flex; flex-direction: column; align-items: center; gap: 6px; border: 1px solid var(--border); border-radius: 16px; padding: 10px 6px; cursor: pointer; background: var(--surface-2); transition: all .22s var(--ease); }

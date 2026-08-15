@@ -122,7 +122,8 @@ $("#gamesBtn").addEventListener("click", () => { $("#gamesOverlay").hidden = fal
 $("#closeGamesBtn").addEventListener("click", () => ($("#gamesOverlay").hidden = true));
 $("#settingsBtn").addEventListener("click", () => { loadSettingsUI(); $("#settingsModal").hidden = false; });
 $("#closeSettingsBtn").addEventListener("click", () => ($("#settingsModal").hidden = true));
-$$(".drawer-backdrop").forEach(el => el.addEventListener("click", e => { if (e.target === el) { el.hidden = true; if (el.id === "companionDrawer") Live2D.onDrawerClose(); } }));
+// 伙伴界面：点击空白背景关闭（内容区不响应）
+$("#companionDrawer").addEventListener("click", e => { if (e.target === $("#companionDrawer")) { $("#companionDrawer").hidden = true; Live2D.onDrawerClose(); } });
 $("#todayChip").textContent = fmtCN(new Date());
 
 /* ============================================================
@@ -545,8 +546,7 @@ const Live2D = {
     this.supported = !!window.Live2DStage && !!$("#live2dStageCanvas") && !!$("#live2dWidgetCanvas") && this.testWebGL();
     if (!this.supported) return;
     try {
-      this.drawer = new window.Live2DStage();
-      await this.drawer.init($("#live2dStageCanvas"), { shaderBasePath: "/static/live2d/shaders/" });
+      // 启动只初始化主界面浮动角色（轻量）；抽屉大舞台首次打开时才懒加载
       this.widget = new window.Live2DStage();
       await this.widget.init($("#live2dWidgetCanvas"), { shaderBasePath: "/static/live2d/shaders/" });
       this.showWidget(localStorage.getItem("live2d_widget_hidden") !== "1");
@@ -561,6 +561,29 @@ const Live2D = {
     } catch (e) {
       console.warn("Live2D 初始化失败：", e);
       this.supported = false;
+    }
+  },
+
+  /** 懒加载抽屉大舞台（首次打开伙伴界面时创建） */
+  async ensureDrawer() {
+    if (!this.supported || this.drawer) return;
+    const wantBot = this.activeBotId;
+    try {
+      this.drawer = new window.Live2DStage();
+      await this.drawer.init($("#live2dStageCanvas"), { shaderBasePath: "/static/live2d/shaders/" });
+      if (wantBot) {
+        const { base, url } = this.modelUrl(wantBot);
+        await this.drawer.loadModel(url, base);
+      }
+      // 加载期间主角可能已切换，同步一次
+      if (this.activeBotId !== wantBot) {
+        const { base, url } = this.modelUrl(this.activeBotId);
+        await this.drawer.loadModel(url, base);
+      }
+      if (!$("#companionDrawer").hidden) this.drawer.resume();
+    } catch (e) {
+      console.warn("Live2D 抽屉舞台初始化失败：", e);
+      this.drawer = null;
     }
   },
 
@@ -601,8 +624,13 @@ const Live2D = {
   onDrawerOpen() {
     if (!this.supported) return;
     if (this.widget) this.widget.pause();
-    if (this.drawer) this.drawer.resume();
     renderStage();
+    this.ensureDrawer().then(() => {
+      if (this.drawer) {
+        this.drawer.resize(); // 全屏界面刚显示，画布尺寸变了
+        this.drawer.resume();
+      }
+    });
   },
   onDrawerClose() {
     if (!this.supported) return;

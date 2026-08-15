@@ -114,7 +114,8 @@ export class Live2DStage extends CubismUserModel {
 
   private _running = false;
   private _raf = 0;
-  private _lastTime = 0;
+  private _lastFrameAt = 0;
+  private _lastPointerAt = 0;
   private _loadedUrl = "";
   private _loading = false;
 
@@ -158,11 +159,12 @@ export class Live2DStage extends CubismUserModel {
     this.resize();
   }
 
-  /** 根据 CSS 尺寸 + devicePixelRatio 重算画布，并更新 viewport */
+  /** 根据 CSS 尺寸 + devicePixelRatio（上限 1.5，省显存与渲染开销）重算画布，并更新 viewport */
   resize(): void {
     if (!this._canvas || !this._gl) return;
-    const w = Math.max(1, Math.round(this._canvas.clientWidth * window.devicePixelRatio));
-    const h = Math.max(1, Math.round(this._canvas.clientHeight * window.devicePixelRatio));
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const w = Math.max(1, Math.round(this._canvas.clientWidth * dpr));
+    const h = Math.max(1, Math.round(this._canvas.clientHeight * dpr));
     if (this._canvas.width !== w) this._canvas.width = w;
     if (this._canvas.height !== h) this._canvas.height = h;
     this._gl.viewport(0, 0, this._gl.drawingBufferWidth, this._gl.drawingBufferHeight);
@@ -406,13 +408,28 @@ export class Live2DStage extends CubismUserModel {
     const gl = this._gl;
     if (!gl) return;
     const img = await loadImage(url);
+    // 运行时降采样：模型原始纹理是 2048px，而显示尺寸通常 < 600px。
+    // 降到 1024 后显存占用降为 1/4、采样开销大幅下降，低配机上收益明显，画质几乎无损失。
+    const MAX_TEXTURE = 1024;
+    let source: CanvasImageSource = img;
+    if (img.width > MAX_TEXTURE || img.height > MAX_TEXTURE) {
+      const scale = MAX_TEXTURE / Math.max(img.width, img.height);
+      const c = document.createElement("canvas");
+      c.width = Math.max(1, Math.round(img.width * scale));
+      c.height = Math.max(1, Math.round(img.height * scale));
+      const ctx = c.getContext("2d");
+      if (ctx) {
+        ctx.drawImage(img, 0, 0, c.width, c.height);
+        source = c;
+      }
+    }
     const tex = gl.createTexture();
     if (!tex) throw new Error("createTexture 失败");
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 1);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
     gl.generateMipmap(gl.TEXTURE_2D);
     gl.bindTexture(gl.TEXTURE_2D, null);
     this._textures.push(tex);
@@ -481,6 +498,7 @@ export class Live2DStage extends CubismUserModel {
   /** 设置鼠标位置（CSS 像素，相对 canvas），驱动头部/眼球跟随 */
   setPointer(x: number, y: number): void {
     if (!this._canvas) return;
+    this._lastPointerAt = performance.now();
     const w = this._canvas.clientWidth || 1;
     const h = this._canvas.clientHeight || 1;
     const aspect = w / h;
@@ -521,7 +539,7 @@ export class Live2DStage extends CubismUserModel {
   resume(): void {
     if (this._running) return;
     this._running = true;
-    this._lastTime = performance.now();
+    this._lastFrameAt = performance.now();
     this._raf = requestAnimationFrame(this._tick);
   }
 
@@ -554,9 +572,14 @@ export class Live2DStage extends CubismUserModel {
   private _tick = (): void => {
     if (!this._running) return;
     const now = performance.now();
-    const delta = Math.min(0.1, (now - this._lastTime) / 1000);
-    this._lastTime = now;
-    this._tickOnce(delta);
+    // 自适应帧率：说话或鼠标刚移动过 → 60fps；纯待机 → 30fps，渲染负载减半
+    const highFps = this._talking || now - this._lastPointerAt < 800;
+    const interval = highFps ? 1000 / 60 : 1000 / 30;
+    if (now - this._lastFrameAt >= interval) {
+      const delta = Math.min(0.1, (now - this._lastFrameAt) / 1000);
+      this._lastFrameAt = now;
+      this._tickOnce(delta);
+    }
     this._raf = requestAnimationFrame(this._tick);
   };
 

@@ -126,32 +126,36 @@
     </main>
   </div>
 
-  <!-- 伙伴抽屉 -->
-  <div class="drawer-backdrop" id="companionDrawer" hidden>
-    <aside class="drawer companion-drawer">
-      <div class="drawer-head">
-        <div>
-          <h2>机器人伙伴</h2>
-          <p class="muted">点形象可换装，选中后可一起聊天</p>
+  <!-- 伙伴聊天（全屏独立界面：左舞台 · 右聊天） -->
+  <div class="fullscreen companion-view" id="companionDrawer" hidden>
+    <div class="fullscreen-head companion-head">
+      <div>
+        <h2>机器人伙伴</h2>
+        <p class="muted">点形象可换装，选中后可一起聊天</p>
+      </div>
+      <button class="icon-btn" id="closeCompanionBtn">✕</button>
+    </div>
+    <div class="companion-body">
+      <div class="companion-left">
+        <div class="bot-gallery" id="botGallery"></div>
+        <div class="stage" id="botStage">
+          <div class="live2d-stage">
+            <canvas id="live2dStageCanvas"></canvas>
+          </div>
+          <div id="stageCaptions"></div>
         </div>
-        <button class="icon-btn" id="closeCompanionBtn">✕</button>
       </div>
-      <div class="bot-gallery" id="botGallery"></div>
-      <div class="stage" id="botStage">
-        <div class="live2d-stage">
-          <canvas id="live2dStageCanvas"></canvas>
+      <div class="companion-right">
+        <div class="chat-log" id="chatLog"></div>
+        <div class="chat-inputbar">
+          <input id="chatInput" placeholder="说点什么，回车发送…">
+          <button class="primary-btn" id="sendChatBtn">发送</button>
+          <button class="secondary-btn" id="interbotBtn">让它们聊</button>
+          <button class="ghost-btn danger" id="stopChatBtn" hidden>停止</button>
+          <button class="ghost-btn" id="clearChatBtn">清空</button>
         </div>
-        <div id="stageCaptions"></div>
       </div>
-      <div class="chat-log" id="chatLog"></div>
-      <div class="chat-inputbar">
-        <input id="chatInput" placeholder="说点什么，回车发送…">
-        <button class="primary-btn" id="sendChatBtn">发送</button>
-        <button class="secondary-btn" id="interbotBtn">让它们聊</button>
-        <button class="ghost-btn danger" id="stopChatBtn" hidden>停止</button>
-        <button class="ghost-btn" id="clearChatBtn">清空</button>
-      </div>
-    </aside>
+    </div>
   </div>
 
   <!-- 换形象弹窗 -->
